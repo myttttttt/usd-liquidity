@@ -1,5 +1,6 @@
 #!/usr/bin/env node
-// 核對網頁數據與 FRED 最新一期是否一致。
+import { fetchTreasuryYields } from "./treasury-yields.mjs";
+// 核對網頁數據與官方同日原始數據。
 // 用法：node scripts/verify-fred.mjs [liquidity.json 的網址或路徑]
 // 預設讀本機 site/data/liquidity.json；上線後可傳入正式網址。
 import { readFile } from "node:fs/promises";
@@ -30,18 +31,25 @@ const checks = [
 ];
 
 let bad = 0;
+let treasuryYields;
 console.log(`來源：${target}\n數據生成時間：${data.meta.generated_at}\n`);
-console.log("序列        網頁日期     網頁數值        FRED同日數值    FRED最新日期  結果");
+console.log("序列        網頁日期     網頁數值        官方同日數值    FRED最新日期  結果");
 for (const [id, date, value, scale] of checks) {
   const res = await fetch(`https://fred.stlouisfed.org/graph/fredgraph.csv?id=${id}&cosd=2026-01-01`);
   const rows = parseFredCsv(await res.text(), id);
   const same = rows.find((r) => r[0] === date);
-  const fredVal = same ? Math.round(same[1] * scale * 1000) / 1000 : null;
+  let source = "FRED";
+  let observed = same ? Math.round(same[1] * scale * 1000) / 1000 : null;
+  if (!same && date > rows.at(-1)[0] && ["DGS10", "DGS30"].includes(id)) {
+    treasuryYields ??= await fetchTreasuryYields(date.slice(0, 7).replace("-", ""));
+    observed = treasuryYields.find(([d]) => d === date)?.[id === "DGS10" ? 1 : 2] ?? null;
+    source = "Treasury";
+  }
   const tol = id.startsWith("CB") || ["DTWEXBGS", "SP500", "NASDAQ100"].includes(id) ? 0.006 : 1e-6; // 對比資產存兩位小數
-  const ok = fredVal != null && Math.abs(fredVal - value) < tol;
+  const ok = observed != null && Math.abs(observed - value) < tol;
   const newer = rows.at(-1)[0] > date ? "（FRED已有較新一期）" : "";
   if (!ok) bad++;
-  console.log(`${id.padEnd(11)} ${date}  ${String(value).padEnd(14)}  ${String(fredVal).padEnd(14)}  ${rows.at(-1)[0]}    ${ok ? "一致" : "不一致"}${newer}`);
+  console.log(`${id.padEnd(11)} ${date}  ${String(value).padEnd(14)}  ${String(observed).padEnd(14)}  ${rows.at(-1)[0]}    ${ok ? "一致" : "不一致"} (${source})${newer}`);
 }
 // 每日政府戶口：與美國財政部每日報表同日收市結餘核對
 {

@@ -100,15 +100,17 @@ export function buildDataset(raw, generatedAt = new Date().toISOString()) {
   }
 
   // 10 年與 30 年殖利率按日期合併
-  const y30 = new Map(raw.DGS30);
-  const yields = raw.DGS10.map(([d, v]) => [d, v, y30.get(d) ?? null]);
+  const treasury = raw.TREASURY_PAR ?? [];
+  const tenYear = [...raw.DGS10, ...treasury.filter(([d]) => d > raw.DGS10.at(-1)[0]).map(([d, rate]) => [d, rate])];
+  const y30 = new Map([...treasury.map(([d, , rate]) => [d, rate]), ...raw.DGS30]);
+  const yields = tenYear.map(([d, v]) => [d, v, y30.get(d) ?? null]);
 
   const data = {
     meta: {
       generated_at: generatedAt,
       start: raw.WRESBAL[0]?.[0],
       units: "金額單位：十億美元；利率單位：%",
-      source: "Federal Reserve Bank of St. Louis, FRED（聯準會 H.4.1、H.15、紐約聯儲）；U.S. Treasury, Daily Treasury Statement",
+      source: "Federal Reserve Bank of St. Louis, FRED（聯準會 H.4.1、H.15、紐約聯儲）；U.S. Treasury, Daily Treasury Statement" + (treasury.length ? "、Daily Treasury Par Yield Curve Rates" : ""),
       stale: [],
       // 最新一日淨流動性所用的總資產日期（總資產每週三才更新）
       walcl_date: walcl.filter(([d]) => d <= (netliq.at(-1)?.[0] ?? "")).at(-1)?.[0] ?? null,

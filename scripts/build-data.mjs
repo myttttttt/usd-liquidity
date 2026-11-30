@@ -4,6 +4,7 @@
 // 結構或數值不合理則以非零狀態結束，GitHub Actions 會標示失敗並通知。
 import { readFile, writeFile, mkdir } from "node:fs/promises";
 import { SERIES, parseFredCsv, parseTreasuryTga, buildDataset, validate } from "./lib.mjs";
+import { fetchTreasuryYields, pendingTreasuryYields } from "./treasury-yields.mjs";
 
 const START = "2018-01-01";
 const OUT = new URL("../site/data/liquidity.json", import.meta.url);
@@ -112,6 +113,21 @@ for (const id of [...Object.keys(SERIES), "TGA_DTS", "PAXG"]) {
     }
   }
 }
+
+// Treasury can publish the constant-maturity curve before it reaches FRED's H.15 series.
+const asOf = new Date().toISOString().slice(0, 10);
+const fredThrough = [raw.DGS10.at(-1)[0], raw.DGS30.at(-1)[0]].sort()[0];
+const months = new Set([fredThrough, asOf].map(date => date.slice(0, 7).replace('-', '')));
+const fresh = [];
+for (const month of months) {
+  try {
+    fresh.push(...await fetchTreasuryYields(month));
+  } catch (error) {
+    console.warn(`⚠️ Treasury par yields ${month}: ${error.message}；保留 FRED 及已核實的財政部數據`);
+  }
+}
+const supplement = pendingTreasuryYields(fredThrough, asOf, previous?.TREASURY_PAR ?? [], fresh);
+if (supplement.length) raw.TREASURY_PAR = supplement;
 
 const data = buildDataset(raw);
 data.meta.stale = stale;

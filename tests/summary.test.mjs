@@ -1,4 +1,5 @@
 // 結論規則及格式的回歸測試（合成數據，不連網）
+import { parseTreasuryYields, pendingTreasuryYields } from "../scripts/treasury-yields.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { fmtUsd, fmtBp } from "../site/assets/format.mjs";
@@ -105,4 +106,39 @@ test("財政部每日TGA：三種舊新格式都讀到", () => {
     { record_date: "2022-04-18", account_type: "Short-Term Cash Investments (Table V)", open_today_bal: "0", close_today_bal: "0" },
   ];
   assert.deepEqual(parseTreasuryTga(rows), [["2018-01-02", 190038], ["2021-10-01", 132452], ["2022-04-18", 841253]]);
+});
+
+// Official closes immediately before and after the 2026 Thanksgiving holiday.
+const curveCsv = `Date,"10 Yr","30 Yr"
+11/27/2026,4.94,5.33
+11/25/2026,4.85,5.24`;
+const nov25 = ['2026-11-25', 4.85, 5.24];
+const nov27 = ['2026-11-27', 4.94, 5.33];
+
+test('Treasury supplements only newer complete pairs, preserving FRED data and the publication schema', () => {
+  const raw = synth();
+  raw.DGS10.push([nov25[0], nov25[1]]);
+  raw.DGS30.push([nov25[0], nov25[2]]);
+  const official = parseTreasuryYields(curveCsv);
+  assert.deepEqual(official, [nov27, nov25]);
+  raw.TREASURY_PAR = pendingTreasuryYields(nov25[0], '2026-11-30', [], official);
+  const result = buildDataset(raw);
+  assert.deepEqual(result.daily.yields.slice(-2), [nov25, nov27]);
+  assert.equal(result.summary.yields.date, nov27[0]);
+  assert.deepEqual(validate(result), []);
+
+  raw.DGS10.push([nov27[0], 4.93]); // FRED's later revision wins for each maturity.
+  assert.deepEqual(buildDataset(raw).daily.yields.at(-1), [nov27[0], 4.93, 5.33]);
+  raw.DGS30.push([nov27[0], 5.32]);
+  raw.TREASURY_PAR = pendingTreasuryYields(nov27[0], '2026-11-30', [nov27], official);
+  assert.deepEqual(raw.TREASURY_PAR, []);
+  assert.deepEqual(buildDataset(raw).daily.yields.at(-1), [nov27[0], 4.93, 5.32]);
+});
+
+test('No new curve, holiday, missing maturity, malformed or future date cannot invent a new observation', () => {
+  const broken = parseTreasuryYields(curveCsv + '\n11/28/2026,4.94,\n11/30/2026,NA,5.33\n11/31/2026,4,5\n12/01/2026,4,5');
+  assert.deepEqual(pendingTreasuryYields(nov27[0], '2026-11-30', [], broken), []);
+  assert.throws(() => parseTreasuryYields('Date,"10 Yr"\n11/27/2026,4.94'), /header/);
+  assert.deepEqual(pendingTreasuryYields(nov25[0], '2026-11-30', [nov27], []), [nov27]);
+  assert.deepEqual(pendingTreasuryYields(nov25[0], '2026-11-30', [nov27], [[nov27[0], 4.93, 5.32]]), [[nov27[0], 4.93, 5.32]]);
 });
